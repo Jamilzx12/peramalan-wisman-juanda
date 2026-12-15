@@ -93,4 +93,9 @@ df["Trend"] = a + b * df["X"]
 df["Cycle"] = df["CMA"] / df["Trend"]
 df["Rasio"] = df["Y_Model"] / df["CMA"]
 CFA = df.groupby("Bulan_Angka")["Rasio"].mean()
+
 if len(CFA) != 12 or CFA.isna().any():
+    st.error("Rasio untuk seluruh 12 bulan tidak tersedia; Seasonal Index tidak dapat dihitung.")
+    st.stop()
+
+SI = (CFA / CFA.sum()) * 12
