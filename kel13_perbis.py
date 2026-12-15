@@ -28,10 +28,24 @@ NAMA_BULAN = {v.lower(): k for k, v in BULAN.items()}
 
 
 st.markdown("""
-<div class="hero">
-  <h1>✈️ Dashboard Peramalan Wisatawan Mancanegara</h1>
-  <p>Bandara Internasional Juanda • Metode Dekomposisi Multiplikatif • Moving Average 12 Bulan</p>
-</div>
+<style>
+.block-container {padding-top: 1.6rem; padding-bottom: 2rem;}
+[data-testid="stSidebar"] {
+    background: linear-gradient(180deg, #102A43 0%, #183B56 100%);
+}
+[data-testid="stSidebar"] * {color: #F5F7FA;}
+.hero {
+    padding: 1.5rem 1.7rem; border-radius: 18px;
+    background: linear-gradient(120deg, #102A43 0%, #247BA0 55%, #70C1B3 100%);
+    color: white; margin-bottom: 1.2rem;
+}
+.hero h1 {color: white; margin: 0 0 .35rem 0;}
+.hero p {color: #EAF4F4; margin: 0;}
+div[data-testid="stMetric"] {
+    background: #F1F6F9; border: 1px solid #D9E2EC;
+    padding: 13px; border-radius: 12px;
+}
+</style>
 """, unsafe_allow_html=True)
 
 if raw is None:
