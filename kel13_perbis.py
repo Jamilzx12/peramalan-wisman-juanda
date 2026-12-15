@@ -1,3 +1,30 @@
+# Dashboard Peramalan Wisman Juanda - Streamlit
+from pathlib import Path
+from io import BytesIO
+import warnings
+
+import numpy as np
+import pandas as pd
+import plotly.express as px
+import plotly.graph_objects as go
+import streamlit as st
+from sklearn.metrics import mean_absolute_error, mean_squared_error
+
+warnings.filterwarnings("ignore")
+
+st.set_page_config(
+    page_title="Peramalan Wisman Juanda",
+    page_icon="✈️",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+BULAN = {
+    1: "Januari", 2: "Februari", 3: "Maret", 4: "April",
+    5: "Mei", 6: "Juni", 7: "Juli", 8: "Agustus",
+    9: "September", 10: "Oktober", 11: "November", 12: "Desember",
+}
+NAMA_BULAN = {v.lower(): k for k, v in BULAN.items()}
 
 
 st.markdown("""
