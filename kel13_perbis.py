@@ -126,3 +126,272 @@ def prepare_and_calculate(raw):
     d["CMA"] = (d["MA_12"].shift(-5) + d["MA_12"].shift(-6)) / 2
 
     # Trend linear dihitung berdasarkan titik CMA yang tersedia.
+    valid_cma = d["CMA"].notna()
+    x_all = np.arange(1, len(d) + 1, dtype=float)
+    if valid_cma.sum() < 2:
+        raise ValueError("CMA tidak cukup untuk membentuk persamaan trend.")
+    x_valid = x_all[valid_cma.to_numpy()]
+    y_valid = d.loc[valid_cma, "CMA"].to_numpy(dtype=float)
+    b, a = np.polyfit(x_valid, y_valid, 1)
+    d["X"] = x_all
+    d["Trend"] = a + b * d["X"]
+
+    # Komponen Cycle, rasio musiman, indeks musiman, dan irregular.
+    d["Cycle"] = d["CMA"] / d["Trend"]
+    d["Rasio_Musiman"] = d["Y_Model"] / d["CMA"]
+    cfa = d.groupby("Bulan_Angka")["Rasio_Musiman"].mean().reindex(range(1, 13))
+    if cfa.isna().any():
+        # Mengisi bulan yang tidak memiliki rasio valid dengan rerata rasio tersedia.
+        cfa = cfa.fillna(cfa.mean())
+    if cfa.isna().any() or cfa.sum() == 0:
+        raise ValueError("Seasonal Index tidak dapat dihitung dari data yang tersedia.")
+    seasonal = cfa * (12 / cfa.sum())
+    d["CFA"] = d["Bulan_Angka"].map(cfa.to_dict())
+    d["Seasonal_Index"] = d["Bulan_Angka"].map(seasonal.to_dict())
+    d["Irregular"] = (d["Y_Model"] / d["CMA"]) / d["Seasonal_Index"]
+
+    # Nilai fitted in-sample memakai Trend x Seasonal Index x Cycle.
+    # Untuk periode historis yang CMA/Cycle tidak tersedia, Cycle dinetralkan ke 1.
+    d["Cycle_Model"] = d["Cycle"].replace([np.inf, -np.inf], np.nan).fillna(1.0)
+    d["Fitted"] = d["Trend"] * d["Seasonal_Index"] * d["Cycle_Model"]
+
+    # Forecast 12 bulan ke depan: trend diekstrapolasi, seasonal berulang,
+    # sedangkan cycle dan irregular diasumsikan netral (= 1).
+    last_date = d.index.max()
+    future_dates = pd.date_range(last_date + pd.offsets.MonthBegin(1), periods=12, freq="MS")
+    future_x = np.arange(len(d) + 1, len(d) + 13, dtype=float)
+    future_trend = a + b * future_x
+    future_month = future_dates.month
+    future_si = np.array([seasonal.loc[m] for m in future_month], dtype=float)
+    forecast = pd.DataFrame({
+        "Tanggal": future_dates,
+        "Tahun": future_dates.year,
+        "Bulan_Angka": future_dates.month,
+        "Bulan": [BULAN[m] for m in future_dates.month],
+        "Trend": future_trend,
+        "Seasonal_Index": future_si,
+        "Cycle": 1.0,
+        "Irregular": 1.0,
+        "Forecast": future_trend * future_si,
+    })
+    forecast["Forecast"] = forecast["Forecast"].clip(lower=0)
+
+    seasonal_table = pd.DataFrame({
+        "Bulan_Angka": range(1, 13),
+        "Bulan": [BULAN[i] for i in range(1, 13)],
+        "CFA": cfa.values,
+        "Seasonal_Index": seasonal.values,
+    })
+    return d.reset_index(), forecast, seasonal_table, (a, b)
+
+
+# -------------------- SIDEBAR --------------------
+st.sidebar.markdown("## ✈️ WISMAN JUANDA")
+st.sidebar.caption("Dashboard Peramalan • Dekomposisi Multiplikatif")
+st.sidebar.divider()
+uploaded = st.sidebar.file_uploader(
+    "📂 Unggah dataset CSV",
+    type=["csv"],
+    help="Kolom wajib: Bulan, Tahun, Jumlah Wisatawan. Pintu Masuk boleh disertakan.",
+)
+st.sidebar.markdown("### NAVIGASI")
+menu = st.sidebar.radio(
+    "Pilih halaman",
+    [
+        "🏠 Dashboard", "📁 Dataset", "🧹 Preprocessing",
+        "📉 Moving Average", "📊 Centered Moving Average",
+        "📈 Trend", "🔄 Cycle", "🗓️ Seasonal Index",
+        "〰️ Irregular", "🔮 Forecast", "🎯 Evaluasi Model",
+        "📥 Download Hasil",
+    ],
+    label_visibility="collapsed",
+)
+st.sidebar.divider()
+st.sidebar.caption("Bandara Internasional Juanda • Data bulanan")
+
+
+# -------------------- LOAD DATA --------------------
+raw = None
+try:
+    if uploaded is not None:
+        raw = read_csv_bytes(uploaded.getvalue())
+    else:
+        default_path = Path(__file__).with_name("dataset_wisman_juanda.csv")
+        if default_path.exists():
+            raw = pd.read_csv(default_path)
+except Exception as e:
+    st.error(f"Dataset gagal dibaca: {e}")
+    st.stop()
+
+st.markdown("""
+<div class="hero">
+  <h1>✈️ Dashboard Peramalan Wisatawan Mancanegara</h1>
+  <p>Bandara Internasional Juanda • Metode Dekomposisi Multiplikatif • Moving Average 12 Bulan</p>
+</div>
+""", unsafe_allow_html=True)
+
+if raw is None:
+    st.info("Silakan unggah file CSV melalui panel sebelah kiri, atau letakkan "
+            "`dataset_wisman_juanda.csv` pada repository GitHub bersama file aplikasi.")
+    st.stop()
+
+try:
+    df, forecast, seasonal_table, trend_params = prepare_and_calculate(raw)
+except Exception as e:
+    st.error(f"Perhitungan belum dapat dilakukan: {e}")
+    st.stop()
+
+# Common chart helpers
+def line_chart(data, x, y, title, labels=None):
+    fig = px.line(data, x=x, y=y, title=title, markers=False, labels=labels)
+    fig.update_layout(hovermode="x unified", legend_title_text="")
+    st.plotly_chart(fig, use_container_width=True)
+
+
+# -------------------- HALAMAN --------------------
+if menu == "🏠 Dashboard":
+    st.subheader("Ringkasan Dashboard")
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Jumlah observasi", f"{len(df):,}")
+    c2.metric("Periode awal", df["Tanggal"].min().strftime("%b %Y"))
+    c3.metric("Periode akhir", df["Tanggal"].max().strftime("%b %Y"))
+    c4.metric("Rata-rata wisatawan", f"{df['Y_Asli'].mean():,.0f}")
+    st.markdown("### Perkembangan jumlah wisatawan")
+    line_chart(df, "Tanggal", "Y_Asli", "Jumlah Wisatawan Mancanegara")
+    st.markdown("### Ringkasan hasil peramalan 12 bulan")
+    st.dataframe(forecast[["Tanggal", "Bulan", "Tahun", "Forecast"]].style.format({"Forecast": "{:,.2f}"}), use_container_width=True)
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=df["Tanggal"], y=df["Y_Asli"], name="Aktual", mode="lines"))
+    fig.add_trace(go.Scatter(x=forecast["Tanggal"], y=forecast["Forecast"], name="Forecast", mode="lines+markers"))
+    fig.update_layout(title="Aktual dan Forecast 12 Bulan", hovermode="x unified")
+    st.plotly_chart(fig, use_container_width=True)
+
+elif menu == "📁 Dataset":
+    st.subheader("Dataset Wisatawan Mancanegara")
+    st.write("Data yang digunakan setelah dibaca oleh aplikasi.")
+    st.dataframe(raw, use_container_width=True, height=420)
+    st.caption(f"Jumlah baris: {len(raw):,} | Jumlah kolom: {len(raw.columns)}")
+    st.download_button("Unduh dataset yang dibaca (CSV)", raw.to_csv(index=False).encode("utf-8-sig"),
+                       "dataset_wisman_juanda.csv", "text/csv")
+
+elif menu == "🧹 Preprocessing":
+    st.subheader("Preprocessing Data")
+    st.write("Data diurutkan berdasarkan tanggal, disusun sebagai deret bulanan, dan nilai nol diperlakukan sebagai nilai tidak tersedia untuk pemodelan.")
+    pre = df[["Tanggal", "Bulan", "Tahun", "Y_Asli", "Y_Model"]].copy()
+    pre = pre.rename(columns={"Y_Asli": "Jumlah Wisatawan Asli", "Y_Model": "Jumlah Wisatawan untuk Model"})
+    st.dataframe(pre, use_container_width=True, height=420)
+    zero_count = int((df["Y_Asli"] <= 0).sum())
+    missing_count = int(df["Y_Asli"].isna().sum())
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Data setelah kalender bulanan", len(df))
+    c2.metric("Nilai nol / negatif", zero_count)
+    c3.metric("Nilai kosong asli", missing_count)
+    st.info("Kolom asli dipertahankan; nilai nol/kosong hanya diinterpolasi pada kolom Y_Model untuk perhitungan.")
+
+elif menu == "📉 Moving Average":
+    st.subheader("Moving Average 12 Bulan (MA 12)")
+    st.latex(r"MA_t = \\frac{Y_t + Y_{t-1} + \\cdots + Y_{t-11}}{12}")
+    st.write("Rata-rata bergerak 12 bulan digunakan untuk menghaluskan fluktuasi data bulanan.")
+    st.dataframe(df[["Tanggal", "Y_Model", "MA_12"]], use_container_width=True, height=420)
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=df["Tanggal"], y=df["Y_Model"], name="Data Model"))
+    fig.add_trace(go.Scatter(x=df["Tanggal"], y=df["MA_12"], name="MA 12"))
+    fig.update_layout(title="Data Wisatawan dan Moving Average 12 Bulan", hovermode="x unified")
+    st.plotly_chart(fig, use_container_width=True)
+
+elif menu == "📊 Centered Moving Average":
+    st.subheader("Centered Moving Average (CMA)")
+    st.latex(r"CMA_t = \\frac{MA_{12, kiri} + MA_{12, kanan}}{2}")
+    st.write("CMA diperoleh dengan merata-ratakan dua MA 12 yang berdekatan agar posisi rata-rata terpusat.")
+    st.dataframe(df[["Tanggal", "MA_12", "CMA"]], use_container_width=True, height=420)
+    line_chart(df, "Tanggal", "CMA", "Centered Moving Average")
+
+elif menu == "📈 Trend":
+    st.subheader("Komponen Trend")
+    a, b = trend_params
+    st.write(f"Persamaan trend: **T = {a:,.4f} + ({b:,.4f} × X)**")
+    st.latex(r"T_t = a + bX_t")
+    st.dataframe(df[["Tanggal", "X", "CMA", "Trend"]], use_container_width=True, height=420)
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=df["Tanggal"], y=df["CMA"], name="CMA"))
+    fig.add_trace(go.Scatter(x=df["Tanggal"], y=df["Trend"], name="Trend"))
+    fig.update_layout(title="CMA dan Garis Trend", hovermode="x unified")
+    st.plotly_chart(fig, use_container_width=True)
+
+elif menu == "🔄 Cycle":
+    st.subheader("Komponen Cycle")
+    st.latex(r"C_t = \\frac{CMA_t}{T_t}")
+    st.write("Cycle menunjukkan gerakan siklis setelah komponen trend dipisahkan.")
+    st.dataframe(df[["Tanggal", "CMA", "Trend", "Cycle"]], use_container_width=True, height=420)
+    line_chart(df, "Tanggal", "Cycle", "Komponen Cycle")
+
+elif menu == "🗓️ Seasonal Index":
+    st.subheader("Seasonal Index")
+    st.latex(r"SI_m = CFA_m \\times \\frac{12}{\\sum_{m=1}^{12} CFA_m}")
+    st.write("CFA dihitung sebagai rata-rata rasio Y/CMA untuk bulan kalender yang sama.")
+    st.dataframe(seasonal_table, use_container_width=True,
+                 column_config={"CFA": st.column_config.NumberColumn(format="%.5f"),
+                                "Seasonal_Index": st.column_config.NumberColumn(format="%.5f")})
+    fig = px.bar(seasonal_table, x="Bulan", y="Seasonal_Index", title="Indeks Musiman per Bulan")
+    st.plotly_chart(fig, use_container_width=True)
+    st.metric("Jumlah Seasonal Index", f"{seasonal_table['Seasonal_Index'].sum():.6f}",
+              help="Untuk indeks musiman multiplikatif yang dinormalisasi, jumlahnya 12.")
+
+elif menu == "〰️ Irregular":
+    st.subheader("Komponen Irregular")
+    st.latex(r"I_t = \\frac{Y_t}{T_t \\times S_t \\times C_t}")
+    st.write("Komponen irregular menggambarkan variasi yang tidak dijelaskan oleh trend, musiman, dan siklis.")
+    st.dataframe(df[["Tanggal", "Y_Model", "Trend", "Seasonal_Index", "Cycle", "Irregular"]], use_container_width=True, height=420)
+    line_chart(df, "Tanggal", "Irregular", "Komponen Irregular")
+
+elif menu == "🔮 Forecast":
+    st.subheader("Peramalan 12 Bulan ke Depan")
+    st.info("Untuk forecast, komponen Cycle dan Irregular diasumsikan netral (= 1), sedangkan Trend diekstrapolasi dan Seasonal Index mengikuti bulan kalender.")
+    st.dataframe(forecast, use_container_width=True,
+                 column_config={"Forecast": st.column_config.NumberColumn(format="%,.2f")})
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=df["Tanggal"], y=df["Y_Asli"], name="Aktual", mode="lines"))
+    fig.add_trace(go.Scatter(x=forecast["Tanggal"], y=forecast["Forecast"], name="Forecast", mode="lines+markers"))
+    fig.update_layout(title="Grafik Aktual dan Hasil Peramalan", hovermode="x unified")
+    st.plotly_chart(fig, use_container_width=True)
+    st.metric("Total forecast 12 bulan", f"{forecast['Forecast'].sum():,.0f}")
+
+elif menu == "🎯 Evaluasi Model":
+    st.subheader("Evaluasi Model")
+    # Evaluasi dilakukan hanya pada baris dengan nilai aktual positif dan fitted tersedia.
+    eval_df = df[(df["Y_Asli"] > 0) & df["Fitted"].notna()].copy()
+    if len(eval_df) == 0:
+        st.warning("Tidak ada pasangan data aktual dan fitted yang dapat dievaluasi.")
+    else:
+        mae = mean_absolute_error(eval_df["Y_Asli"], eval_df["Fitted"])
+        rmse = np.sqrt(mean_squared_error(eval_df["Y_Asli"], eval_df["Fitted"]))
+        mape = (np.abs((eval_df["Y_Asli"] - eval_df["Fitted"]) / eval_df["Y_Asli"]).mean()) * 100
+        c1, c2, c3 = st.columns(3)
+        c1.metric("MAE", f"{mae:,.2f}")
+        c2.metric("RMSE", f"{rmse:,.2f}")
+        c3.metric("MAPE", f"{mape:,.2f}%")
+        st.caption(f"Jumlah observasi evaluasi: {len(eval_df)}")
+        fig = go.Figure()
+        fig.add_trace(go.Scatter(x=eval_df["Tanggal"], y=eval_df["Y_Asli"], name="Aktual"))
+        fig.add_trace(go.Scatter(x=eval_df["Tanggal"], y=eval_df["Fitted"], name="Fitted"))
+        fig.update_layout(title="Perbandingan Aktual dan Fitted", hovermode="x unified")
+        st.plotly_chart(fig, use_container_width=True)
+        st.dataframe(eval_df[["Tanggal", "Y_Asli", "Fitted"]], use_container_width=True, height=350)
+
+elif menu == "📥 Download Hasil":
+    st.subheader("Download Hasil Perhitungan")
+    st.write("Unduh seluruh tabel hasil perhitungan dalam satu file Excel.")
+    output = BytesIO()
+    with pd.ExcelWriter(output, engine="openpyxl") as writer:
+        raw.to_excel(writer, sheet_name="Dataset_Asli", index=False)
+        df.to_excel(writer, sheet_name="Perhitungan_Lengkap", index=False)
+        seasonal_table.to_excel(writer, sheet_name="Seasonal_Index", index=False)
+        forecast.to_excel(writer, sheet_name="Forecast_12_Bulan", index=False)
+    st.download_button(
+        "📥 Download Excel Hasil Peramalan",
+        data=output.getvalue(),
+        file_name="hasil_peramalan_wisman_juanda.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        use_container_width=True,
+    )
+    st.success("File Excel berisi dataset asli, preprocessing, seluruh komponen dekomposisi, seasonal index, dan forecast.")
