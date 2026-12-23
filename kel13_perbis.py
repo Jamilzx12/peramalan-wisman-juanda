@@ -214,7 +214,7 @@ menu = st.sidebar.radio(
         "📉 Moving Average", "📊 Centered Moving Average",
         "📈 Trend", "🔄 Cycle", "🗓️ Seasonal Index",
         "〰️ Irregular", "🔮 Forecast", "🎯 Evaluasi Model",
-        "📥 Download Hasil", "ℹ️ Dokumentasi & AI",
+        "📥 Download Hasil", 
     ],
     label_visibility="collapsed",
 )
