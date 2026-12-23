@@ -260,6 +260,48 @@ def line_chart(data, x, y, title, labels=None):
     st.plotly_chart(fig, use_container_width=True)
 
 
+def hitung_metrik(data, aktual_col, prediksi_col):
+    """Menghitung MAE, RMSE, dan MAPE pada pasangan aktual-prediksi valid."""
+    valid = data[(data[aktual_col] > 0) & data[prediksi_col].notna()].copy()
+    if valid.empty:
+        return valid, None
+    aktual = valid[aktual_col].astype(float)
+    prediksi = valid[prediksi_col].astype(float)
+    metrik = {
+        "MAE": mean_absolute_error(aktual, prediksi),
+        "RMSE": np.sqrt(mean_squared_error(aktual, prediksi)),
+        "MAPE": np.mean(np.abs((aktual - prediksi) / aktual)) * 100,
+    }
+    return valid, metrik
+
+
+def evaluasi_train_test(data, rasio_train=0.80):
+    """Evaluasi kronologis: model dibentuk hanya dari 80% data awal."""
+    n_train = int(len(data) * rasio_train)
+    train = data.iloc[:n_train].copy()
+    test = data.iloc[n_train:].copy()
+    if len(train) < 24 or test.empty:
+        raise ValueError("Data tidak cukup untuk pembagian training-testing.")
+
+    # Bangun ulang dekomposisi hanya dari data training (tanpa melihat testing).
+    train_raw = train[["Bulan", "Tahun", "Y_Asli"]].rename(
+        columns={"Y_Asli": "Jumlah Wisatawan"}
+    )
+    train_model, _, train_seasonal, train_params = prepare_and_calculate(train_raw)
+    train_eval, train_metrics = hitung_metrik(train_model, "Y_Asli", "Fitted")
+
+    # Prediksi testing: trend diekstrapolasi dari training dan SI berasal dari training.
+    a_train, b_train = train_params
+    x_test = np.arange(len(train) + 1, len(train) + len(test) + 1, dtype=float)
+    si_map = dict(zip(train_seasonal["Bulan_Angka"], train_seasonal["Seasonal_Index"]))
+    test_eval = test[["Tanggal", "Bulan", "Tahun", "Bulan_Angka", "Y_Asli"]].copy()
+    test_eval["Trend_Prediksi"] = a_train + b_train * x_test
+    test_eval["Seasonal_Index_Train"] = test_eval["Bulan_Angka"].map(si_map)
+    test_eval["Prediksi"] = test_eval["Trend_Prediksi"] * test_eval["Seasonal_Index_Train"]
+    test_eval, test_metrics = hitung_metrik(test_eval, "Y_Asli", "Prediksi")
+    return train_eval, train_metrics, test_eval, test_metrics, len(train), len(test)
+
+
 # -------------------- HALAMAN --------------------
 if menu == "🏠 Dashboard":
     st.subheader("Ringkasan Dashboard")
@@ -370,25 +412,62 @@ elif menu == "🔮 Forecast":
 
 elif menu == "🎯 Evaluasi Model":
     st.subheader("Evaluasi Model")
-    # Evaluasi dilakukan hanya pada baris dengan nilai aktual positif dan fitted tersedia.
-    eval_df = df[(df["Y_Asli"] > 0) & df["Fitted"].notna()].copy()
-    if len(eval_df) == 0:
+    st.markdown("### 1. Evaluasi keseluruhan (in-sample)")
+    st.caption("Evaluasi bawaan dashboard: nilai aktual dibandingkan dengan fitted dari dekomposisi seluruh periode data.")
+    eval_df, metrik_full = hitung_metrik(df, "Y_Asli", "Fitted")
+    if metrik_full is None:
         st.warning("Tidak ada pasangan data aktual dan fitted yang dapat dievaluasi.")
     else:
-        mae = mean_absolute_error(eval_df["Y_Asli"], eval_df["Fitted"])
-        rmse = np.sqrt(mean_squared_error(eval_df["Y_Asli"], eval_df["Fitted"]))
-        mape = (np.abs((eval_df["Y_Asli"] - eval_df["Fitted"]) / eval_df["Y_Asli"]).mean()) * 100
         c1, c2, c3 = st.columns(3)
-        c1.metric("MAE", f"{mae:,.2f}")
-        c2.metric("RMSE", f"{rmse:,.2f}")
-        c3.metric("MAPE", f"{mape:,.2f}%")
+        c1.metric("MAE", f"{metrik_full['MAE']:,.2f}")
+        c2.metric("RMSE", f"{metrik_full['RMSE']:,.2f}")
+        c3.metric("MAPE", f"{metrik_full['MAPE']:,.2f}%")
         st.caption(f"Jumlah observasi evaluasi: {len(eval_df)}")
         fig = go.Figure()
         fig.add_trace(go.Scatter(x=eval_df["Tanggal"], y=eval_df["Y_Asli"], name="Aktual"))
         fig.add_trace(go.Scatter(x=eval_df["Tanggal"], y=eval_df["Fitted"], name="Fitted"))
-        fig.update_layout(title="Perbandingan Aktual dan Fitted", hovermode="x unified")
+        fig.update_layout(title="Perbandingan Aktual dan Fitted - Seluruh Data", hovermode="x unified")
         st.plotly_chart(fig, use_container_width=True)
-        st.dataframe(eval_df[["Tanggal", "Y_Asli", "Fitted"]], use_container_width=True, height=350)
+        with st.expander("Lihat tabel evaluasi keseluruhan"):
+            st.dataframe(eval_df[["Tanggal", "Y_Asli", "Fitted"]], use_container_width=True, height=300)
+
+    st.divider()
+    st.markdown("### 2. Evaluasi training dan testing (80:20)")
+    st.caption("Data dibagi secara kronologis: 80% periode awal untuk membentuk model dan 20% periode akhir untuk menguji peramalan. Data testing tidak digunakan menghitung trend maupun Seasonal Index.")
+    try:
+        train_eval, train_metrics, test_eval, test_metrics, n_train, n_test = evaluasi_train_test(df, 0.80)
+        split_col1, split_col2 = st.columns(2)
+        split_col1.metric("Data training", f"{n_train} bulan", f"{train_eval['Tanggal'].min():%b %Y} – {train_eval['Tanggal'].max():%b %Y}")
+        split_col2.metric("Data testing", f"{n_test} bulan", f"{test_eval['Tanggal'].min():%b %Y} – {test_eval['Tanggal'].max():%b %Y}")
+
+        st.markdown("**Evaluasi pada data training**")
+        if train_metrics is not None:
+            c1, c2, c3 = st.columns(3)
+            c1.metric("MAE Training", f"{train_metrics['MAE']:,.2f}")
+            c2.metric("RMSE Training", f"{train_metrics['RMSE']:,.2f}")
+            c3.metric("MAPE Training", f"{train_metrics['MAPE']:,.2f}%")
+            st.caption(f"Jumlah observasi training yang dievaluasi: {len(train_eval)}")
+
+        st.markdown("**Evaluasi pada data testing**")
+        if test_metrics is not None:
+            c1, c2, c3 = st.columns(3)
+            c1.metric("MAE Testing", f"{test_metrics['MAE']:,.2f}")
+            c2.metric("RMSE Testing", f"{test_metrics['RMSE']:,.2f}")
+            c3.metric("MAPE Testing", f"{test_metrics['MAPE']:,.2f}%")
+            st.caption(f"Jumlah observasi testing yang dievaluasi: {len(test_eval)}")
+
+            fig = go.Figure()
+            fig.add_trace(go.Scatter(x=test_eval["Tanggal"], y=test_eval["Y_Asli"], name="Aktual Testing", mode="lines+markers"))
+            fig.add_trace(go.Scatter(x=test_eval["Tanggal"], y=test_eval["Prediksi"], name="Prediksi Testing", mode="lines+markers"))
+            fig.add_vline(x=test_eval["Tanggal"].min(), line_dash="dash", annotation_text="Awal testing")
+            fig.update_layout(title="Aktual vs Prediksi pada Data Testing", xaxis_title="Periode", yaxis_title="Jumlah wisatawan", hovermode="x unified")
+            st.plotly_chart(fig, use_container_width=True)
+            with st.expander("Lihat tabel prediksi data testing"):
+                st.dataframe(test_eval[["Tanggal", "Y_Asli", "Trend_Prediksi", "Seasonal_Index_Train", "Prediksi"]], use_container_width=True, height=350)
+        else:
+            st.warning("Tidak ada data testing bernilai aktual positif untuk evaluasi MAPE.")
+    except Exception as e:
+        st.error(f"Evaluasi training-testing gagal dihitung: {e}")
 
 elif menu == "📥 Download Hasil":
     st.subheader("Download Hasil Perhitungan")
