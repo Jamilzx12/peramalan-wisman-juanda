@@ -214,7 +214,7 @@ menu = st.sidebar.radio(
         "📉 Moving Average", "📊 Centered Moving Average",
         "📈 Trend", "🔄 Cycle", "🗓️ Seasonal Index",
         "〰️ Irregular", "🔮 Forecast", "🎯 Evaluasi Model",
-        "📥 Download Hasil",
+        "📥 Download Hasil", "ℹ️ Dokumentasi & AI",
     ],
     label_visibility="collapsed",
 )
@@ -302,6 +302,20 @@ def evaluasi_train_test(data, rasio_train=0.80):
     return train_eval, train_metrics, test_eval, test_metrics, len(train), len(test)
 
 
+def evaluasi_moving_average(data, rasio_train=0.80, window=12):
+    """MA 12 sebagai pembanding, evaluasi one-step-ahead secara kronologis.
+    Setiap prediksi menggunakan 12 aktual bulan sebelumnya; untuk testing,
+    aktual bulan testing sebelumnya boleh dipakai sebagai lag pada evaluasi bergulir.
+    """
+    n_train = int(len(data) * rasio_train)
+    d = data[["Tanggal", "Y_Asli"]].copy().reset_index(drop=True)
+    d["MA12_Prediksi"] = d["Y_Asli"].shift(1).rolling(window=window, min_periods=window).mean()
+    d["Bagian"] = np.where(np.arange(len(d)) < n_train, "Training", "Testing")
+    tr, trm = hitung_metrik(d.iloc[:n_train], "Y_Asli", "MA12_Prediksi")
+    te, tem = hitung_metrik(d.iloc[n_train:], "Y_Asli", "MA12_Prediksi")
+    return tr, trm, te, tem, n_train, len(d)-n_train
+
+
 # -------------------- HALAMAN --------------------
 if menu == "🏠 Dashboard":
     st.subheader("Ringkasan Dashboard")
@@ -340,7 +354,16 @@ elif menu == "🧹 Preprocessing":
     c1.metric("Data setelah kalender bulanan", len(df))
     c2.metric("Nilai nol / negatif", zero_count)
     c3.metric("Nilai kosong asli", missing_count)
-    st.info("Kolom asli dipertahankan; nilai nol/kosong hanya diinterpolasi pada kolom Y_Model untuk perhitungan.")
+    # Deteksi outlier dengan aturan IQR; hanya penanda, tidak otomatis dihapus.
+    q1, q3 = df["Y_Asli"].quantile([0.25, 0.75])
+    iqr = q3 - q1
+    batas_bawah, batas_atas = q1 - 1.5 * iqr, q3 + 1.5 * iqr
+    outlier = df[(df["Y_Asli"].notna()) & ((df["Y_Asli"] < batas_bawah) | (df["Y_Asli"] > batas_atas))]
+    st.metric("Kandidat outlier (IQR)", len(outlier))
+    with st.expander("Lihat kandidat outlier"):
+        st.dataframe(outlier[["Tanggal", "Y_Asli"]], use_container_width=True)
+    st.info("Kolom asli dipertahankan; nilai nol/kosong hanya diinterpolasi pada kolom Y_Model untuk perhitungan. Kandidat outlier berdasarkan IQR hanya ditandai, tidak otomatis dihapus karena lonjakan/penurunan dapat merupakan kejadian nyata (misalnya pandemi).")
+    st.warning("Cantumkan nama instansi, judul publikasi, URL, dan tanggal akses sumber dataset pada laporan. Aplikasi tidak mengarang sumber data; lengkapi berdasarkan file asal yang digunakan kelompok.")
 
 elif menu == "📉 Moving Average":
     st.subheader("Moving Average 12 Bulan (MA 12)")
@@ -469,6 +492,34 @@ elif menu == "🎯 Evaluasi Model":
     except Exception as e:
         st.error(f"Evaluasi training-testing gagal dihitung: {e}")
 
+    st.divider()
+    st.markdown("### 3. Perbandingan dua metode pada data training dan testing")
+    st.caption("Metode utama: dekomposisi multiplikatif. Metode pembanding: Moving Average 12 bulan. MA menggunakan 12 aktual bulan sebelumnya (evaluasi one-step-ahead bergulir), bukan ramalan 45 langkah tanpa pembaruan aktual.")
+    try:
+        _, decomp_tr_m, _, decomp_te_m, _, _ = evaluasi_train_test(df, 0.80)
+        ma_tr_df, ma_tr_m, ma_te_df, ma_te_m, _, _ = evaluasi_moving_average(df, 0.80, 12)
+        comp_rows = []
+        for bagian, dm, mm in [("Training", decomp_tr_m, ma_tr_m), ("Testing", decomp_te_m, ma_te_m)]:
+            if dm and mm:
+                for met in ["MAE", "RMSE", "MAPE"]:
+                    comp_rows.append({"Periode": bagian, "Metrik": met, "Dekomposisi Multiplikatif": dm[met], "Moving Average 12": mm[met], "Metode dengan error lebih kecil": "Dekomposisi Multiplikatif" if dm[met] < mm[met] else "Moving Average 12"})
+        comp_df = pd.DataFrame(comp_rows)
+        st.dataframe(comp_df, use_container_width=True, hide_index=True, column_config={
+            "Dekomposisi Multiplikatif": st.column_config.NumberColumn(format="%.2f"),
+            "Moving Average 12": st.column_config.NumberColumn(format="%.2f"),
+        })
+        if decomp_te_m and ma_te_m:
+            wins = sum(decomp_te_m[m] < ma_te_m[m] for m in ["MAE", "RMSE", "MAPE"])
+            if wins >= 2:
+                st.success("Pada data testing, dekomposisi multiplikatif menghasilkan error lebih rendah pada mayoritas metrik.")
+            elif wins <= 1:
+                st.info("Pada data testing, Moving Average 12 menghasilkan error lebih rendah pada mayoritas metrik atau hasilnya terbagi. Pilih metode berdasarkan metrik dan tujuan peramalan.")
+        st.caption("Gunakan hasil testing sebagai dasar utama pemilihan metode. Training bersifat in-sample untuk dekomposisi dan tidak setara dengan pengujian data baru.")
+        with st.expander("Lihat rincian prediksi Moving Average"):
+            st.dataframe(pd.concat([ma_tr_df.assign(Bagian="Training"), ma_te_df.assign(Bagian="Testing")], ignore_index=True), use_container_width=True, height=350)
+    except Exception as e:
+        st.error(f"Perbandingan metode gagal dihitung: {e}")
+
 elif menu == "📥 Download Hasil":
     st.subheader("Download Hasil Perhitungan")
     st.write("Unduh seluruh tabel hasil perhitungan dalam satu file Excel.")
@@ -478,6 +529,20 @@ elif menu == "📥 Download Hasil":
         df.to_excel(writer, sheet_name="Perhitungan_Lengkap", index=False)
         seasonal_table.to_excel(writer, sheet_name="Seasonal_Index", index=False)
         forecast.to_excel(writer, sheet_name="Forecast_12_Bulan", index=False)
+        # Sertakan rincian evaluasi dan perbandingan metode pada file unduhan.
+        train_eval, train_metrics, test_eval, test_metrics, n_train, n_test = evaluasi_train_test(df, 0.80)
+        ma_train, ma_train_metrics, ma_test, ma_test_metrics, _, _ = evaluasi_moving_average(df, 0.80, 12)
+        train_eval.to_excel(writer, sheet_name="Evaluasi_Training", index=False)
+        test_eval.to_excel(writer, sheet_name="Evaluasi_Testing", index=False)
+        ma_train.to_excel(writer, sheet_name="MA12_Training", index=False)
+        ma_test.to_excel(writer, sheet_name="MA12_Testing", index=False)
+        ringkasan = []
+        for bagian, dm, mm in [("Training", train_metrics, ma_train_metrics), ("Testing", test_metrics, ma_test_metrics)]:
+            for nama in ["MAE", "RMSE", "MAPE"]:
+                ringkasan.append({"Periode": bagian, "Metrik": nama,
+                                  "Dekomposisi Multiplikatif": dm[nama] if dm else np.nan,
+                                  "Moving Average 12": mm[nama] if mm else np.nan})
+        pd.DataFrame(ringkasan).to_excel(writer, sheet_name="Perbandingan_Metode", index=False)
     st.download_button(
         "📥 Download Excel Hasil Peramalan",
         data=output.getvalue(),
@@ -486,3 +551,4 @@ elif menu == "📥 Download Hasil":
         use_container_width=True,
     )
     st.success("File Excel berisi dataset asli, preprocessing, seluruh komponen dekomposisi, seasonal index, dan forecast.")
+
